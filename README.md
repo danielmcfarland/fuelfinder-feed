@@ -12,6 +12,8 @@ Finder without being changed.
 - Refreshes prices every 30 minutes and forecourt details every 12 hours
   (about 1,600 API calls a day, well inside the limits)
 - Leaves out closed forecourts, and any price older than `MAX_PRICE_AGE_DAYS`
+- Retries a batch that fails with a server error. If the forecourt list still
+  can't be fetched, prices are refreshed against the cached forecourt list
 - Caches to disk, so a restart or a Fuel Finder outage still serves the last good
   feed. `last_updated` is the time of the last successful refresh, so May's
   "out of date" check still works if the API goes quiet.
@@ -83,6 +85,7 @@ The next refresh matches them again by postcode and links them to their Fuel Fin
 | `MAX_PRICE_AGE_DAYS` | `14` | Older prices are left out; `0` keeps all |
 | `POSTCODE_PREFIXES` | all | e.g. `LS,BD,HG1`, only to make the feed smaller |
 | `NEAR` | all | `lat,lon,km`, only to make the feed smaller |
+| `REQUEST_RETRIES` | `3` | Retries for a batch that gets HTTP 5xx/429 or a network error, with backoff |
 | `CACHE_PATH` | `/data/cache.json` | |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | |
 

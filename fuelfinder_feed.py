@@ -58,6 +58,7 @@ class Config:
         self.port = int(env("PORT", "8080"))
         self.timeout = int(env("REQUEST_TIMEOUT", "60"))
         self.max_batches = int(env("MAX_BATCHES", "100"))
+        self.retries = int(env("REQUEST_RETRIES", "3"))
 
         # Optional area filters, only to keep the feed small. Leave both
         # unset to publish every forecourt.
@@ -144,19 +145,46 @@ class FuelFinderClient:
             raise ApiError(f"Unexpected token response: {e}") from e
         return self._token
 
+    # Seconds to wait before each retry of a batch that failed transiently.
+    RETRY_DELAYS = (5, 20, 60, 120)
+
+    def _get_batch(self, path, batch):
+        """GET one batch, retrying 5xx, 429 and network errors with backoff.
+
+        Fuel Finder occasionally answers a single batch with HTTP 500 (or times
+        out) while the rest of the list is fine, so one bad answer shouldn't
+        throw away the whole refresh.
+        """
+        url = f"{self.config.base_url}{path}?" + urllib.parse.urlencode({"batch-number": batch})
+        attempts = max(0, self.config.retries) + 1
+        for attempt in range(1, attempts + 1):
+            try:
+                status, raw = self._request("GET", url, headers={"Authorization": f"Bearer {self.token()}"})
+                if status == 401:
+                    self._token = None
+                    status, raw = self._request("GET", url, headers={"Authorization": f"Bearer {self.token()}"})
+            except AuthLockout:
+                raise
+            except ApiError as e:
+                problem, status, raw = str(e), None, None
+            else:
+                if status != 429 and status < 500:
+                    return status, raw
+                problem = "rate limited (HTTP 429)" if status == 429 else f"HTTP {status}"
+            if attempt == attempts:
+                raise ApiError(f"{path} batch {batch} returned {problem} after {attempts} attempts")
+            delay = self.RETRY_DELAYS[min(attempt - 1, len(self.RETRY_DELAYS) - 1)]
+            log.warning("%s batch %d: %s; retrying in %ds (attempt %d of %d)",
+                        path, batch, problem, delay, attempt + 1, attempts)
+            time.sleep(delay)
+
     def fetch_all(self, path):
         """Fetch every batch of a paginated endpoint (500 records per batch)."""
         records = []
         for batch in range(1, self.config.max_batches + 1):
-            url = f"{self.config.base_url}{path}?" + urllib.parse.urlencode({"batch-number": batch})
-            status, raw = self._request("GET", url, headers={"Authorization": f"Bearer {self.token()}"})
-            if status == 401:
-                self._token = None
-                status, raw = self._request("GET", url, headers={"Authorization": f"Bearer {self.token()}"})
+            status, raw = self._get_batch(path, batch)
             if status == 404 and batch > 1:
                 break  # past the last batch
-            if status == 429:
-                raise ApiError(f"Rate limited fetching {path} (batch {batch})")
             if status != 200:
                 raise ApiError(f"{path} batch {batch} returned HTTP {status}")
             try:
@@ -318,7 +346,16 @@ class FeedState:
     def refresh(self, client):
         try:
             if not self.stations_raw or time.time() - self.stations_fetched > self.config.station_refresh:
-                stations = client.fetch_all("/api/v1/pfs")
+                try:
+                    stations = client.fetch_all("/api/v1/pfs")
+                except ApiError as e:
+                    if not self.stations_raw or isinstance(e, AuthLockout):
+                        raise
+                    # Forecourt details change rarely: keep the cached list and
+                    # still refresh prices. It is retried on the next cycle.
+                    log.warning("Forecourt refresh failed, using %d cached forecourts: %s",
+                                len(self.stations_raw), e)
+                    stations = None
                 if stations:
                     self.stations_raw, self.stations_fetched = stations, time.time()
                     log.info("Fetched %d forecourts", len(stations))
