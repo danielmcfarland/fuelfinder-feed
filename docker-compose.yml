@@ -7,29 +7,14 @@
 #   Fuel Finder|http://fuelfinder-feed:8080/fuel_prices_data.json
 
 services:
-  may:
-    image: ghcr.io/dannymcc/may:latest
-    container_name: may
-    restart: unless-stopped
-    ports:
-      - "5050:5050"
-    volumes:
-      - may_data:/app/data
-    environment:
-      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
-      - DATABASE_URL=sqlite:////app/data/may.db
-      - UPLOAD_FOLDER=/app/data/uploads
-    depends_on:
-      - fuelfinder-feed
-
   fuelfinder-feed:
     build: .
     container_name: fuelfinder-feed
     restart: unless-stopped
     # No ports: published. Only May needs to reach it, over the compose network.
     # Uncomment to check it from your machine at http://localhost:8088/healthz
-    # ports:
-    #   - "8088:8080"
+    ports:
+      - "8088:8080"
     volumes:
       - fuelfinder_data:/data
     environment:
@@ -42,5 +27,4 @@ services:
       # - NEAR=53.7997,-1.5492,25
 
 volumes:
-  may_data:
   fuelfinder_data:
