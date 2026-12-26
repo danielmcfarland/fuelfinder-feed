@@ -5,26 +5,47 @@
 #
 # Then in May: Settings -> Integrations -> UK Fuel Prices, feed list:
 #   Fuel Finder|http://fuelfinder-feed:8080/fuel_prices_data.json
+#
+# Two containers from one image share the SQLite database in the volume:
+#   fuelfinder-feed       serves the feed
+#   fuelfinder-scheduler  fetches from Fuel Finder every hour and prunes daily
+
+x-fuelfinder: &fuelfinder
+  image: ghcr.io/danielmcfarland/fuelfinder-feed:latest
+  # To build locally instead of pulling: docker compose up -d --build
+  build: .
+  restart: unless-stopped
+  volumes:
+    - fuelfinder_data:/data
+  environment:
+    - FUEL_FINDER_CLIENT_ID=${FUEL_FINDER_CLIENT_ID}
+    - FUEL_FINDER_CLIENT_SECRET=${FUEL_FINDER_CLIENT_SECRET}
+    # When to fetch (cron syntax). Default: hourly, on the hour.
+    - FETCH_CRON=${FETCH_CRON:-0 * * * *}
+    # Days of price history to keep. The latest price of every station is
+    # always kept.
+    - PRUNE_KEEP_DAYS=${PRUNE_KEEP_DAYS:-7}
+    # Optional: only publish forecourts in these postcode areas/districts
+    # - POSTCODE_PREFIXES=LS,BD,HG1
+    # Optional: or only those within a radius: lat,lon,km
+    # - NEAR=53.7997,-1.5492,25
 
 services:
   fuelfinder-feed:
-    build: .
+    <<: *fuelfinder
     container_name: fuelfinder-feed
-    restart: unless-stopped
-    # No ports: published. Only May needs to reach it, over the compose network.
-    # Uncomment to check it from your machine at http://localhost:8088/healthz
+    command: ["web"]
+    # Only May needs to reach it, over the compose network. Published here
+    # so you can check it from your machine at http://localhost:8088/healthz
     ports:
       - "8088:8080"
-    volumes:
-      - fuelfinder_data:/data
-    environment:
-      - FUEL_FINDER_CLIENT_ID=${FUEL_FINDER_CLIENT_ID}
-      - FUEL_FINDER_CLIENT_SECRET=${FUEL_FINDER_CLIENT_SECRET}
-      - PRICE_REFRESH_MINUTES=30
-      # Optional: only publish forecourts in these postcode areas/districts
-      # - POSTCODE_PREFIXES=LS,BD,HG1
-      # Optional: or only those within a radius: lat,lon,km
-      # - NEAR=53.7997,-1.5492,25
+
+  fuelfinder-scheduler:
+    <<: *fuelfinder
+    container_name: fuelfinder-scheduler
+    command: ["scheduler"]
+    healthcheck:
+      disable: true
 
 volumes:
   fuelfinder_data:
